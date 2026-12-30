@@ -59,6 +59,15 @@ export class Navigation extends EventEmitter<{
   #setRequest(request: Request) {
     const currentRequest = request.lastRedirect ?? request;
     this.#request = currentRequest;
+    if (request.navigation !== undefined) {
+      // This navigation now holds the request (redirects are followed via
+      // `lastRedirect`), so the browsing context no longer needs to retain
+      // it in its bounded navigation-request map.
+      this.#browsingContext.releaseNavigationRequest(
+        request.navigation,
+        request,
+      );
+    }
     this.emit('request', currentRequest);
   }
 
@@ -197,12 +206,25 @@ export class Navigation extends EventEmitter<{
     return this.#disposables.disposed;
   }
   get request(): Request | undefined {
-    const request =
-      this.#request ??
-      (this.#id !== undefined && this.#id !== null
-        ? this.#browsingContext.getNavigationRequest(this.#id)
-        : undefined);
-    return request?.lastRedirect ?? request;
+    if (
+      this.#request === undefined &&
+      this.#id !== undefined &&
+      this.#id !== null
+    ) {
+      // The request can arrive after this navigation was disposed (e.g.
+      // `beforeRequestSent` after `navigationCommitted`), in which case it
+      // is only reachable through the browsing context's bounded map.
+      // Cache it here on first read so that later eviction from that map
+      // cannot turn a resolved request back into `undefined` (which
+      // `waitForNavigation` would report as a `null` response), and
+      // release the map entry now that this navigation holds it.
+      const request = this.#browsingContext.getNavigationRequest(this.#id);
+      if (request) {
+        this.#request = request;
+        this.#browsingContext.releaseNavigationRequest(this.#id, request);
+      }
+    }
+    return this.#request?.lastRedirect ?? this.#request;
   }
   get navigation(): Navigation | undefined {
     return this.#navigation;

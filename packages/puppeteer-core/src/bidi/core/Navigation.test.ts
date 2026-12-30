@@ -29,6 +29,11 @@ function createBrowsingContext() {
     getNavigationRequest(navigationId: string) {
       return navigationRequests.get(navigationId);
     },
+    releaseNavigationRequest(navigationId: string, request: Request) {
+      if (navigationRequests.get(navigationId) === request) {
+        navigationRequests.delete(navigationId);
+      }
+    },
   });
   return {
     browsingContext: browsingContext as unknown as BrowsingContext,
@@ -193,5 +198,36 @@ describe('Navigation', () => {
     );
 
     expect(outerNavigation.disposed).toBe(true);
+  });
+
+  it('should release a claimed request from the browsing context map', () => {
+    const {browsingContext, navigationRequests} = createBrowsingContext();
+    const request = Request.from(browsingContext, requestEvent(NAVIGATION_ID));
+    navigationRequests.set(NAVIGATION_ID, request);
+
+    const navigation = Navigation.from(browsingContext, NAVIGATION_ID);
+
+    expect(navigation.request).toBe(request);
+    expect(navigationRequests.has(NAVIGATION_ID)).toBe(false);
+  });
+
+  it('should keep a late request after it is evicted from the map', () => {
+    const {browsingContext, navigationRequests, session} =
+      createBrowsingContext();
+    const navigation = Navigation.from(browsingContext, NAVIGATION_ID);
+
+    session.emit(
+      'browsingContext.navigationCommitted',
+      navigationInfo(NAVIGATION_ID),
+    );
+    expect(navigation.disposed).toBe(true);
+
+    const request = Request.from(browsingContext, requestEvent(NAVIGATION_ID));
+    navigationRequests.set(NAVIGATION_ID, request);
+    expect(navigation.request).toBe(request);
+
+    // Simulate eviction of the bounded map entry after the first read.
+    navigationRequests.delete(NAVIGATION_ID);
+    expect(navigation.request).toBe(request);
   });
 });

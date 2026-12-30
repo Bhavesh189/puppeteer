@@ -316,11 +316,27 @@ export class BrowsingContext extends EventEmitter<{
       const request = Request.from(this, event);
       if (request.navigation !== undefined) {
         this.#navigationRequests.set(request.navigation, request);
-        if (this.#navigationRequests.size > 20) {
-          const oldest = this.#navigationRequests.keys().next().value;
-          if (oldest !== undefined) {
-            this.#navigationRequests.delete(oldest);
+        // Bound retention of navigation requests that no `Navigation` has
+        // claimed yet (they may arrive before `navigationStarted` or after
+        // the navigation committed; claimed requests are released from
+        // this map). Evict completed requests first so that in-flight
+        // unclaimed requests are retained longest: losing one makes
+        // `waitForNavigation` resolve with a `null` response instead of
+        // the navigation's response.
+        while (this.#navigationRequests.size > 20) {
+          let evictable: string | undefined;
+          for (const [navigationId, navigationRequest] of this
+            .#navigationRequests) {
+            evictable ??= navigationId;
+            if (navigationRequest.disposed) {
+              evictable = navigationId;
+              break;
+            }
           }
+          if (evictable === undefined) {
+            break;
+          }
+          this.#navigationRequests.delete(evictable);
         }
       }
       this.emit('request', request);
@@ -377,6 +393,14 @@ export class BrowsingContext extends EventEmitter<{
 
   getNavigationRequest(navigationId: string): Request | undefined {
     return this.#navigationRequests.get(navigationId);
+  }
+
+  releaseNavigationRequest(navigationId: string, request: Request): void {
+    // Only release the entry the caller claimed; a newer request may have
+    // been recorded under the same navigation ID in the meantime.
+    if (this.#navigationRequests.get(navigationId) === request) {
+      this.#navigationRequests.delete(navigationId);
+    }
   }
 
   #createWindowRealm(sandbox?: string) {
